@@ -208,6 +208,45 @@ func TestRelay_UpstreamFailureReturnedToClient(t *testing.T) {
 	assert.Empty(t, conn.Data)
 }
 
+func TestRelay_UpstreamAuthFailureIsTransient(t *testing.T) {
+	useSendersFilter(t, allowAllSenders())
+	upstream := NewMockSMTPServer(t)
+	upstream.CustomResponses["AUTH"] = "535 5.7.8 Authentication failed"
+	require.NoError(t, upstream.Start())
+	t.Cleanup(upstream.Stop)
+	port := startRelay(t, upstream.Port(), nil)
+
+	err := relayMessage(port, "sender@test.com", "recipient@example.com", "Subject: Test\r\n\r\nbody\r\n")
+	require.Error(t, err)
+	assert.Equal(t, 451, smtpCode(t, err))
+}
+
+func TestRelay_UpstreamRejectsAtEndOfData(t *testing.T) {
+	useSendersFilter(t, allowAllSenders())
+	upstream := NewMockSMTPServer(t)
+	upstream.DataEndResponse = "554 5.7.1 Message rejected as spam"
+	require.NoError(t, upstream.Start())
+	t.Cleanup(upstream.Stop)
+	port := startRelay(t, upstream.Port(), nil)
+
+	err := relayMessage(port, "sender@test.com", "recipient@example.com", "Subject: Test\r\n\r\nbody\r\n")
+	require.Error(t, err)
+	assert.Equal(t, 554, smtpCode(t, err))
+}
+
+func TestRelay_QuitFailureAfterDeliveryIsSuccess(t *testing.T) {
+	useSendersFilter(t, allowAllSenders())
+	upstream := NewMockSMTPServer(t)
+	upstream.FailCommands["QUIT"] = true
+	require.NoError(t, upstream.Start())
+	t.Cleanup(upstream.Stop)
+	port := startRelay(t, upstream.Port(), nil)
+
+	require.NoError(t, relayMessage(port, "sender@test.com", "recipient@example.com", "Subject: Test\r\n\r\nbody\r\n"))
+	conn := waitForUpstream(t, upstream)
+	assert.Contains(t, conn.Data, "body")
+}
+
 func TestRelay_UpstreamUnreachable(t *testing.T) {
 	useSendersFilter(t, allowAllSenders())
 	port := startRelay(t, freePort(t), nil)
@@ -230,12 +269,17 @@ func TestRelayFailureReply(t *testing.T) {
 		},
 		{
 			name: "upstream permanent rejection",
-			err:  pkgerrors.Wrap(&textproto.Error{Code: 550, Msg: "mailbox unavailable"}, "rcpt error"),
+			err:  &messageError{err: pkgerrors.Wrap(&textproto.Error{Code: 550, Msg: "mailbox unavailable"}, "rcpt error")},
 			want: replyUpstreamRejected,
 		},
 		{
 			name: "upstream transient rejection",
-			err:  pkgerrors.Wrap(&textproto.Error{Code: 421, Msg: "try later"}, "mail error"),
+			err:  &messageError{err: pkgerrors.Wrap(&textproto.Error{Code: 421, Msg: "try later"}, "mail error")},
+			want: replyUpstreamFailed,
+		},
+		{
+			name: "upstream permanent auth failure",
+			err:  pkgerrors.Wrap(&textproto.Error{Code: 535, Msg: "authentication failed"}, "auth error"),
 			want: replyUpstreamFailed,
 		},
 		{

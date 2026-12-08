@@ -308,9 +308,9 @@ func TestGatewaySaveTimeout(t *testing.T) {
 		smtpTimeoutSecs int
 		want            string
 	}{
-		{1, "15s"},
-		{DefaultSMTPTimeoutSecs, "5m10s"},
-		{MaxTimeoutSecs, "5h0m10s"},
+		{1, "20s"},
+		{DefaultSMTPTimeoutSecs, "10m10s"},
+		{MaxTimeoutSecs, "10h0m10s"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
@@ -320,7 +320,7 @@ func TestGatewaySaveTimeout(t *testing.T) {
 
 			d := newDaemon(cfg, false)
 			assert.Equal(t, tt.want, d.Config.BackendConfig[gwSaveTimeoutKey])
-			assert.Greater(t, gatewaySaveTimeout(tt.smtpTimeoutSecs), relayAttemptTimeout(tt.smtpTimeoutSecs))
+			assert.Greater(t, gatewaySaveTimeout(tt.smtpTimeoutSecs), 2*relayAttemptTimeout(tt.smtpTimeoutSecs))
 		})
 	}
 }

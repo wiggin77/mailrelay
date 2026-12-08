@@ -13,6 +13,7 @@ ARM_DIR=$(BUILD_DIR)/linux_arm64
 
 # Release artifacts
 DIST_DIR=dist
+SHA256SUM := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
 RELEASE_PLATFORMS=linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 openbsd/amd64
 
 # Default target
@@ -64,7 +65,7 @@ dist:
 		echo "Building $$out"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o $$out . || exit 1; \
 	done
-	cd $(DIST_DIR) && sha256sum $(BINARY_NAME)-* > SHA256SUMS
+	cd $(DIST_DIR) && $(SHA256SUM) $(BINARY_NAME)-* > SHA256SUMS
 
 # Clean build artifacts
 .PHONY: clean

@@ -16,9 +16,12 @@ const (
 	saveWorkersSize = 3
 
 	gwSaveTimeoutKey = "gw_save_timeout"
-	// saveTimeoutMargin keeps go-guerrilla's own save timeout, which replies with a permanent 554
-	// while the relay carries on, from firing before sendMail gives up with a 451.
-	saveTimeoutMargin = 10 * time.Second
+	// go-guerrilla's own save timeout replies with a permanent 554 while the relay carries on, so it
+	// must not fire before sendMail gives up with a 451. Its timer starts when the task is queued,
+	// and with saveWorkersSize tasks queued a task can wait out one full relay attempt on a busy
+	// worker before its own attempt begins, so the timeout covers two attempts.
+	saveTimeoutAttempts = 2
+	saveTimeoutMargin   = 10 * time.Second
 
 	replySenderNotAllowed = "550 5.7.1 Error: sender IP not allowed to relay"
 	replyUpstreamRejected = "554 5.0.0 Error: upstream server rejected the message"
@@ -126,13 +129,14 @@ func relayFailureReply(err error) string {
 	if errors.Is(err, errSenderNotAllowed) {
 		return replySenderNotAllowed
 	}
+	var msgErr *messageError
 	var smtpErr *textproto.Error
-	if errors.As(err, &smtpErr) && smtpErr.Code >= 500 {
+	if errors.As(err, &msgErr) && errors.As(err, &smtpErr) && smtpErr.Code >= 500 {
 		return replyUpstreamRejected
 	}
 	return replyUpstreamFailed
 }
 
 func gatewaySaveTimeout(smtpTimeoutSecs int) time.Duration {
-	return relayAttemptTimeout(smtpTimeoutSecs) + saveTimeoutMargin
+	return saveTimeoutAttempts*relayAttemptTimeout(smtpTimeoutSecs) + saveTimeoutMargin
 }

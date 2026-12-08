@@ -50,7 +50,8 @@ type MockSMTPServer struct {
 	FailCommands     map[string]bool // Commands to fail
 	StallCommands    map[string]bool // Commands that never get a response
 	CustomResponses  map[string]string
-	ImplicitTLS      bool // True if server uses implicit TLS (like port 465)
+	DataEndResponse  string // Reply to the end of DATA, if not the default 250
+	ImplicitTLS      bool   // True if server uses implicit TLS (like port 465)
 }
 
 type MockConnection struct {
@@ -445,7 +446,11 @@ func (s *MockSMTPServer) handleDATA(reader *bufio.Reader, writer *bufio.Writer, 
 
 	mockConn.Data = dataBuilder.String()
 
-	_, _ = writer.WriteString("250 OK: message accepted\r\n")
+	reply := "250 OK: message accepted"
+	if s.DataEndResponse != "" {
+		reply = s.DataEndResponse
+	}
+	_, _ = writer.WriteString(reply + "\r\n")
 	writer.Flush()
 }
 
