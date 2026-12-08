@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jpillora/ipfilter"
 	"github.com/phires/go-guerrilla/log"
 	"github.com/phires/go-guerrilla/mail"
 	"github.com/stretchr/testify/assert"
@@ -51,10 +50,7 @@ func TestSendMail_Success(t *testing.T) {
 	}
 
 	// Set up IP filter to allow this IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		AllowedIPs:     []string{"127.0.0.1"},
-		BlockByDefault: false,
-	})
+	useSendersFilter(t, allowAllSenders())
 
 	// Send email
 	err := sendMail(envelope, config)
@@ -100,9 +96,7 @@ func TestSendMail_WithAuthentication(t *testing.T) {
 	}
 
 	// Allow IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		BlockByDefault: false,
-	})
+	useSendersFilter(t, allowAllSenders())
 
 	// Send email
 	err := sendMail(envelope, config)
@@ -111,8 +105,8 @@ func TestSendMail_WithAuthentication(t *testing.T) {
 	// Verify authentication was used
 	conn := server.GetLastConnection()
 	require.NotNil(t, conn)
-	assert.NotEmpty(t, conn.AuthUser)
-	assert.NotEmpty(t, conn.AuthPass)
+	assert.Equal(t, "testuser", conn.AuthUser)
+	assert.Equal(t, "testpass", conn.AuthPass)
 }
 
 func TestSendMail_WithLoginAuth(t *testing.T) {
@@ -147,9 +141,7 @@ func TestSendMail_WithLoginAuth(t *testing.T) {
 	}
 
 	// Allow IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		BlockByDefault: false,
-	})
+	useSendersFilter(t, allowAllSenders())
 
 	// Send email
 	err := sendMail(envelope, config)
@@ -158,8 +150,8 @@ func TestSendMail_WithLoginAuth(t *testing.T) {
 	// Verify LOGIN authentication was used
 	conn := server.GetLastConnection()
 	require.NotNil(t, conn)
-	assert.NotEmpty(t, conn.AuthUser)
-	assert.NotEmpty(t, conn.AuthPass)
+	assert.Equal(t, "testuser", conn.AuthUser)
+	assert.Equal(t, "testpass", conn.AuthPass)
 }
 
 func TestSendMail_IPFiltering_Blocked(t *testing.T) {
@@ -192,23 +184,17 @@ func TestSendMail_IPFiltering_Blocked(t *testing.T) {
 	}
 
 	// Set up IP filter to block this IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		AllowedIPs:     []string{"127.0.0.1"},
-		BlockByDefault: true,
-	})
+	useSendersFilter(t, senderFilterOf(t, "127.0.0.1"))
 
 	// Send email - should fail due to IP filtering
 	err := sendMail(envelope, config)
 	assert.Error(t, err)
+	assert.ErrorIs(t, err, errSenderNotAllowed)
 	assert.Contains(t, err.Error(), "192.168.1.100")
 	assert.Contains(t, err.Error(), "not allowed to send email")
 
-	// Verify no email was sent to the server
-	conn := server.GetLastConnection()
-	// The connection might be nil or have no data since the IP was blocked before SMTP
-	if conn != nil {
-		assert.Empty(t, conn.From)
-	}
+	// The IP check happens before dialing, so the server must never see a connection.
+	assert.Nil(t, server.GetLastConnection())
 }
 
 func TestSendMail_IPFiltering_Allowed(t *testing.T) {
@@ -241,10 +227,7 @@ func TestSendMail_IPFiltering_Allowed(t *testing.T) {
 	}
 
 	// Set up IP filter to allow this specific IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		AllowedIPs:     []string{"192.168.1.0/24"},
-		BlockByDefault: true,
-	})
+	useSendersFilter(t, senderFilterOf(t, "192.168.1.0/24"))
 
 	// Send email - should succeed
 	err := sendMail(envelope, config)
@@ -312,9 +295,7 @@ func TestSendMail_ServerErrors(t *testing.T) {
 			}
 
 			// Allow IP
-			AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-				BlockByDefault: false,
-			})
+			useSendersFilter(t, allowAllSenders())
 
 			// Send email - should fail
 			err := sendMail(envelope, config)
@@ -324,9 +305,9 @@ func TestSendMail_ServerErrors(t *testing.T) {
 	}
 }
 
-func TestSendMail_ConnectionTimeout(t *testing.T) {
+func TestSendMail_SlowServerGreeting(t *testing.T) {
 	setupTestLogger(t)
-	// Start mock SMTP server with delay
+	// Start mock SMTP server that delays its greeting
 	server := NewMockSMTPServer(t)
 	server.ResponseDelay = 100 * time.Millisecond
 	require.NoError(t, server.Start())
@@ -350,14 +331,12 @@ func TestSendMail_ConnectionTimeout(t *testing.T) {
 		RcptTo: []mail.Address{
 			{User: "recipient", Host: "example.com"},
 		},
-		Data:     *bytes.NewBufferString("Subject: Timeout Test\r\n\r\nThis tests server delays."),
+		Data:     *bytes.NewBufferString("Subject: Slow Server Test\r\n\r\nThis tests server delays."),
 		RemoteIP: "127.0.0.1",
 	}
 
 	// Allow IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		BlockByDefault: false,
-	})
+	useSendersFilter(t, allowAllSenders())
 
 	// Send email - should still succeed despite delay
 	err := sendMail(envelope, config)

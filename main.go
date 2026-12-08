@@ -1,17 +1,16 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/smtp"
 	"os"
 	"os/signal"
 	"syscall"
 
-	"github.com/jpillora/ipfilter"
 	log "github.com/phires/go-guerrilla/log"
 )
 
@@ -21,6 +20,8 @@ const (
 	DefaultLocalListenIP   = "0.0.0.0"
 	DefaultLocalListenPort = 2525
 	DefaultTimeoutSecs     = 300 // 5 minutes
+	DefaultSMTPTimeoutSecs = 60
+	MaxTimeoutSecs         = 3600
 	MinEmailSizeBytes      = 1024
 )
 
@@ -28,7 +29,7 @@ const (
 var Logger log.Logger
 
 // AllowedSendersFilter holds the global list of allowed sender IPs.
-var AllowedSendersFilter = ipfilter.New(ipfilter.Options{})
+var AllowedSendersFilter = allowAllSenders()
 
 type mailRelayConfig struct {
 	SMTPServer        string   `json:"smtp_server"`
@@ -45,6 +46,7 @@ type mailRelayConfig struct {
 	AllowedHosts      []string `json:"allowed_hosts"`
 	AllowedSenders    string   `json:"allowed_senders"`
 	TimeoutSecs       int      `json:"timeout_secs"`
+	SMTPTimeoutSecs   int      `json:"smtp_timeout_secs"`
 	LogLevel          string   `json:"log_level"`
 }
 
@@ -74,6 +76,10 @@ func run() error {
 		return err
 	}
 
+	if checkIP {
+		return runIPCheck(os.Stdout, ipToCheck)
+	}
+
 	if err := Start(appConfig, verbose); err != nil {
 		flag.Usage()
 		return fmt.Errorf("starting server: %w", err)
@@ -81,10 +87,6 @@ func run() error {
 
 	if test {
 		return runTest(testsender, testrcpt, appConfig.LocalListenPort)
-	}
-
-	if checkIP {
-		return runIPCheck(ipToCheck)
 	}
 
 	return waitForSignal()
@@ -113,6 +115,7 @@ func parseFlags() (string, bool, string, string, bool, string, bool) {
 
 func setupIPFilter(appConfig *mailRelayConfig) error {
 	if appConfig.AllowedSenders == "*" {
+		AllowedSendersFilter = allowAllSenders()
 		return nil
 	}
 
@@ -122,19 +125,11 @@ func setupIPFilter(appConfig *mailRelayConfig) error {
 	}
 	defer file.Close()
 
-	scanner := bufio.NewScanner(file)
-	scanner.Split(bufio.ScanLines)
-	var allowedIPsAndRanges []string
-
-	for scanner.Scan() {
-		allowedIPsAndRanges = append(allowedIPsAndRanges, scanner.Text())
+	filter, err := readSenderFilter(file)
+	if err != nil {
+		return fmt.Errorf("reading allowed_senders file %s: %w", appConfig.AllowedSenders, err)
 	}
-
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		AllowedIPs:     allowedIPsAndRanges,
-		BlockByDefault: true,
-	})
-
+	AllowedSendersFilter = filter
 	return nil
 }
 
@@ -159,17 +154,17 @@ func runTest(testsender, testrcpt string, port int) error {
 	return nil
 }
 
-func runIPCheck(ipToCheck string) error {
+func runIPCheck(w io.Writer, ipToCheck string) error {
 	if ipToCheck == "" {
 		return errors.New("IP address to check is required when `checkIP` flag is used. " +
 			"Provide an IP address using the `-ip` flag")
 	}
 
 	result := ""
-	if !AllowedSendersFilter.Blocked(ipToCheck) {
+	if AllowedSendersFilter.Blocked(ipToCheck) {
 		result = "NOT "
 	}
-	fmt.Printf("IP address %s is %sallowed to send email\n", ipToCheck, result)
+	fmt.Fprintf(w, "IP address %s is %sallowed to send email\n", ipToCheck, result)
 	return nil
 }
 
@@ -213,6 +208,7 @@ func configDefaults(config *mailRelayConfig) {
 	config.AllowedHosts = []string{"*"}
 	config.AllowedSenders = "*"
 	config.TimeoutSecs = DefaultTimeoutSecs
+	config.SMTPTimeoutSecs = DefaultSMTPTimeoutSecs
 	config.LogLevel = "info"
 }
 
@@ -234,8 +230,12 @@ func validateConfig(config *mailRelayConfig) error {
 		return errors.New("smtp_max_email_size must be at least 1024 bytes")
 	}
 
-	if config.TimeoutSecs < 1 || config.TimeoutSecs > 3600 {
+	if config.TimeoutSecs < 1 || config.TimeoutSecs > MaxTimeoutSecs {
 		return errors.New("timeout_secs must be between 1 and 3600 seconds")
+	}
+
+	if config.SMTPTimeoutSecs < 1 || config.SMTPTimeoutSecs > MaxTimeoutSecs {
+		return errors.New("smtp_timeout_secs must be between 1 and 3600 seconds")
 	}
 
 	return nil

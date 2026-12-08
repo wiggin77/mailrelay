@@ -11,6 +11,11 @@ OSX_DIR=$(BUILD_DIR)/osx_amd64
 OPENBSD_DIR=$(BUILD_DIR)/openbsd_amd64
 ARM_DIR=$(BUILD_DIR)/linux_arm64
 
+# Release artifacts
+DIST_DIR=dist
+SHA256SUM := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
+RELEASE_PLATFORMS=linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 openbsd/amd64
+
 # Default target
 .PHONY: all
 all: build
@@ -47,10 +52,25 @@ buildall: clean
 	env GOOS=linux GOARCH=arm64 go build -o $(ARM_DIR)/$(BINARY_NAME)-linux-arm64
 	@echo "Build complete!"
 
+# Build release binaries for every release platform into $(DIST_DIR), plus SHA256SUMS
+.PHONY: dist
+dist:
+	rm -rf $(DIST_DIR)
+	mkdir -p $(DIST_DIR)
+	@for platform in $(RELEASE_PLATFORMS); do \
+		os=$${platform%/*}; arch=$${platform#*/}; \
+		name=$$os; if [ "$$os" = darwin ]; then name=osx; fi; \
+		ext=; if [ "$$os" = windows ]; then ext=.exe; fi; \
+		out=$(DIST_DIR)/$(BINARY_NAME)-$$name-$$arch$$ext; \
+		echo "Building $$out"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o $$out . || exit 1; \
+	done
+	cd $(DIST_DIR) && $(SHA256SUM) $(BINARY_NAME)-* > SHA256SUMS
+
 # Clean build artifacts
 .PHONY: clean
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD_DIR) $(DIST_DIR)
 	rm -f $(BINARY_NAME)
 
 # Run the application
@@ -71,8 +91,9 @@ check-ip: build
 # Install golangci-lint and run code style checks
 .PHONY: check-style
 check-style:
-	@echo "Installing golangci-lint v1.63.4..."
-	@go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.63.4
+	@echo "Installing golangci-lint v2.15.0..."
+	@# golangci-lint refuses modules targeting a newer Go than it was built with.
+	@GOTOOLCHAIN=go$$(go list -m -f '{{.GoVersion}}') go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 	@echo "Running golangci-lint..."
 	golangci-lint run
 
@@ -82,6 +103,7 @@ help:
 	@echo "Available targets:"
 	@echo "  build      - Build for current architecture"
 	@echo "  buildall   - Build for all supported architectures"
+	@echo "  dist       - Build release binaries and SHA256SUMS into dist/"
 	@echo "  test       - Run tests"
 	@echo "  test-race  - Run tests with race condition detection"
 	@echo "  check-style - Install golangci-lint and run code style checks"

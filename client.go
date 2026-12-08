@@ -2,17 +2,71 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"fmt"
-	"io"
 	"net"
 	"net/smtp"
 	"net/textproto"
 	"strconv"
+	"time"
 
 	"github.com/phires/go-guerrilla/mail"
 	"github.com/pkg/errors"
 )
+
+// relayAttemptFactor caps a whole relay attempt at this many idle timeouts.
+const relayAttemptFactor = 5
+
+var errSenderNotAllowed = errors.New("not allowed to send email")
+
+// messageError marks an upstream failure for this message, not for the relay's own setup.
+type messageError struct {
+	err error
+}
+
+func (e *messageError) Error() string { return e.err.Error() }
+
+func (e *messageError) Unwrap() error { return e.err }
+
+type idleTimeoutConn struct {
+	net.Conn
+	timeout      time.Duration
+	hardDeadline time.Time
+}
+
+func (c *idleTimeoutConn) refreshDeadline() error {
+	d := time.Now().Add(c.timeout)
+	if !c.hardDeadline.IsZero() && c.hardDeadline.Before(d) {
+		d = c.hardDeadline
+	}
+	return c.SetDeadline(d)
+}
+
+func (c *idleTimeoutConn) Read(b []byte) (int, error) {
+	if err := c.refreshDeadline(); err != nil {
+		return 0, err
+	}
+	return c.Conn.Read(b)
+}
+
+func (c *idleTimeoutConn) Write(b []byte) (int, error) {
+	if err := c.refreshDeadline(); err != nil {
+		return 0, err
+	}
+	return c.Conn.Write(b)
+}
+
+func relayIdleTimeout(timeoutSecs int) time.Duration {
+	if timeoutSecs <= 0 {
+		return DefaultSMTPTimeoutSecs * time.Second
+	}
+	return time.Duration(timeoutSecs) * time.Second
+}
+
+func relayAttemptTimeout(timeoutSecs int) time.Duration {
+	return relayAttemptFactor * relayIdleTimeout(timeoutSecs)
+}
 
 type closeable interface {
 	Close() error
@@ -31,13 +85,11 @@ func sendMail(e *mail.Envelope, config *relayConfig) error {
 	Logger.Infof("Client Remote IP: %s", e.RemoteIP)
 
 	var err error
-	var conn net.Conn
 	var client *smtp.Client
-	var writer io.WriteCloser
 
 	if AllowedSendersFilter.Blocked(e.RemoteIP) {
 		Logger.Info("Remote IP of " + e.RemoteIP + " not allowed to send email.")
-		return errors.New("Remote IP of " + e.RemoteIP + " not allowed to send email.")
+		return errors.Wrapf(errSenderNotAllowed, "remote IP %s", e.RemoteIP)
 	}
 
 	tlsconfig := &tls.Config{
@@ -48,18 +100,13 @@ func sendMail(e *mail.Envelope, config *relayConfig) error {
 		ServerName:         config.Server,
 	}
 
-	if config.STARTTLS {
-		if conn, err = net.Dial("tcp", server); err != nil {
-			return errors.Wrap(err, "dial error")
-		}
-	} else {
-		if conn, err = tls.Dial("tcp", server, tlsconfig); err != nil {
-			return errors.Wrap(err, "TLS dial error")
-		}
+	conn, err := dialUpstream(server, config, tlsconfig)
+	if err != nil {
+		return err
 	}
 
+	// NewClient closes conn itself when it fails.
 	if client, err = smtp.NewClient(conn, config.Server); err != nil {
-		closeConn(conn, "conn")
 		return errors.Wrap(err, "newclient error")
 	}
 	shouldCloseClient := true
@@ -73,33 +120,66 @@ func sendMail(e *mail.Envelope, config *relayConfig) error {
 		return err
 	}
 
-	if err = client.Mail(e.MailFrom.String()); err != nil {
+	if err = transmit(client, e.MailFrom.String(), to, msg.Bytes()); err != nil {
+		return &messageError{err: err}
+	}
+
+	// The upstream has accepted the message, so a failed QUIT must not make the client resend it.
+	if err = client.Quit(); isQuitError(err) {
+		Logger.Warnf("email sent, but quit failed: %v", err)
+		return nil
+	}
+	shouldCloseClient = false
+	Logger.Info("email sent with no errors.")
+	return nil
+}
+
+func transmit(client *smtp.Client, from string, to []string, msg []byte) error {
+	if err := client.Mail(from); err != nil {
 		return errors.Wrap(err, "mail error")
 	}
 
 	for _, addy := range to {
-		if err = client.Rcpt(addy); err != nil {
+		if err := client.Rcpt(addy); err != nil {
 			return errors.Wrap(err, "rcpt error")
 		}
 	}
 
-	if writer, err = client.Data(); err != nil {
+	writer, err := client.Data()
+	if err != nil {
 		return errors.Wrap(err, "data error")
 	}
-	_, err = writer.Write(msg.Bytes())
-	closeConn(writer, "writer")
-	if err != nil {
+	if _, err = writer.Write(msg); err != nil {
+		closeConn(writer, "writer")
 		return errors.Wrap(err, "write error")
 	}
-
-	if err = client.Quit(); isQuitError(err) {
-		return errors.Wrap(err, "quit error")
+	if err = writer.Close(); err != nil {
+		return errors.Wrap(err, "data close error")
 	}
-	// We only need to close client if some other error prevented us
-	// from getting to `client.Quit`
-	shouldCloseClient = false
-	Logger.Info("email sent with no errors.")
 	return nil
+}
+
+func dialUpstream(server string, config *relayConfig, tlsconfig *tls.Config) (net.Conn, error) {
+	timeout := relayIdleTimeout(config.TimeoutSecs)
+	hardDeadline := time.Now().Add(relayAttemptTimeout(config.TimeoutSecs))
+	ctx, cancel := context.WithDeadline(context.Background(), hardDeadline)
+	defer cancel()
+
+	var conn net.Conn
+	var err error
+	dialer := &net.Dialer{Timeout: timeout}
+	if config.STARTTLS {
+		if conn, err = dialer.DialContext(ctx, "tcp", server); err != nil {
+			return nil, errors.Wrap(err, "dial error")
+		}
+	} else {
+		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: tlsconfig}
+		if conn, err = tlsDialer.DialContext(ctx, "tcp", server); err != nil {
+			return nil, errors.Wrap(err, "TLS dial error")
+		}
+	}
+	// STARTTLS layers TLS on top of this conn, so the timeout covers the upgraded session too.
+	return &idleTimeoutConn{Conn: conn, timeout: timeout, hardDeadline: hardDeadline}, nil
 }
 
 func handshake(client *smtp.Client, config *relayConfig, tlsConfig *tls.Config) error {

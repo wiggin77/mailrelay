@@ -11,29 +11,29 @@ jobs:
     name: Lint
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
-        go-version: '1.23.8'
+        go-version-file: go.mod
 
     - name: golangci-lint
-      uses: golangci/golangci-lint-action@v3
+      uses: golangci/golangci-lint-action@v9
       with:
-        version: v1.63.4
+        version: v2.15.0
         args: --timeout=5m
 
   test:
     name: Test
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
-        go-version: '1.23.8'
+        go-version-file: go.mod
 
     - name: Download dependencies
       run: go mod download
@@ -48,12 +48,12 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v7
       with:
-        go-version: '1.23.8'
+        go-version-file: go.mod
 
     - name: Download dependencies
       run: go mod download
@@ -61,10 +61,5 @@ jobs:
     - name: Build
       run: go build -v ./...
 
-    - name: Build for multiple architectures
-      run: |
-        GOOS=linux GOARCH=amd64 go build -o mailrelay-linux-amd64 .
-        GOOS=linux GOARCH=arm64 go build -o mailrelay-linux-arm64 .
-        GOOS=darwin GOARCH=amd64 go build -o mailrelay-darwin-amd64 .
-        GOOS=darwin GOARCH=arm64 go build -o mailrelay-darwin-arm64 .
-        GOOS=windows GOARCH=amd64 go build -o mailrelay-windows-amd64.exe .
+    - name: Build release binaries
+      run: make dist

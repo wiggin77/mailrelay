@@ -2,12 +2,15 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"strings"
@@ -22,6 +25,7 @@ const (
 	ipOctet127      = 127
 	sleepDurationMs = 10
 	minAuthParts    = 2
+	plainAuthFields = 3
 )
 
 // MockSMTPServer represents a mock SMTP server for testing.
@@ -32,6 +36,7 @@ type MockSMTPServer struct {
 	port      int
 	running   bool
 	mu        sync.Mutex
+	open      map[net.Conn]struct{}
 
 	// Recorded interactions
 	Connections []MockConnection
@@ -41,9 +46,12 @@ type MockSMTPServer struct {
 	RequireSTARTTLS  bool
 	SupportLoginAuth bool
 	ResponseDelay    time.Duration
+	CommandDelay     time.Duration
 	FailCommands     map[string]bool // Commands to fail
+	StallCommands    map[string]bool // Commands that never get a response
 	CustomResponses  map[string]string
-	ImplicitTLS      bool // True if server uses implicit TLS (like port 465)
+	DataEndResponse  string // Reply to the end of DATA, if not the default 250
+	ImplicitTLS      bool   // True if server uses implicit TLS (like port 465)
 }
 
 type MockConnection struct {
@@ -71,7 +79,9 @@ func NewMockSMTPServer(t *testing.T) *MockSMTPServer {
 	return &MockSMTPServer{
 		tlsConfig:       tlsConfig,
 		Connections:     make([]MockConnection, 0),
+		open:            make(map[net.Conn]struct{}),
 		FailCommands:    make(map[string]bool),
+		StallCommands:   make(map[string]bool),
 		CustomResponses: make(map[string]string),
 	}
 }
@@ -81,7 +91,7 @@ func (s *MockSMTPServer) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
@@ -104,7 +114,7 @@ func (s *MockSMTPServer) StartTLS() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
@@ -132,6 +142,9 @@ func (s *MockSMTPServer) Stop() {
 	if s.listener != nil {
 		s.listener.Close()
 		s.running = false
+	}
+	for conn := range s.open {
+		conn.Close()
 	}
 }
 
@@ -174,6 +187,9 @@ func (s *MockSMTPServer) acceptConnections() {
 			continue
 		}
 
+		s.mu.Lock()
+		s.open[conn] = struct{}{}
+		s.mu.Unlock()
 		go s.handleConnection(conn)
 	}
 }
@@ -185,7 +201,13 @@ func (s *MockSMTPServer) isRunning() bool {
 }
 
 func (s *MockSMTPServer) handleConnection(conn net.Conn) {
-	defer conn.Close()
+	raw := conn
+	defer func() {
+		raw.Close()
+		s.mu.Lock()
+		delete(s.open, raw)
+		s.mu.Unlock()
+	}()
 
 	if s.ResponseDelay > 0 {
 		time.Sleep(s.ResponseDelay)
@@ -223,6 +245,15 @@ func (s *MockSMTPServer) handleConnection(conn net.Conn) {
 		}
 
 		cmd := strings.ToUpper(parts[0])
+
+		if s.CommandDelay > 0 {
+			time.Sleep(s.CommandDelay)
+		}
+
+		if s.StallCommands[cmd] {
+			_, _ = io.Copy(io.Discard, reader)
+			break
+		}
 
 		// Check if we should fail this command
 		if s.FailCommands[cmd] {
@@ -297,7 +328,7 @@ func (s *MockSMTPServer) handleSTARTTLS(conn net.Conn, reader *bufio.Reader, wri
 
 	// Upgrade the connection to TLS
 	tlsConn := tls.Server(conn, s.tlsConfig)
-	if err := tlsConn.Handshake(); err != nil {
+	if err := tlsConn.HandshakeContext(context.Background()); err != nil {
 		// TLS handshake failed, return original connection
 		return nil, reader, writer, false
 	}
@@ -322,44 +353,39 @@ func (s *MockSMTPServer) handleAUTH(parts []string, reader *bufio.Reader, writer
 
 	switch authType {
 	case "PLAIN":
-		// PLAIN auth can be sent in initial command or as a response to challenge
+		var authData string
 		if len(parts) > minAuthParts {
-			// Credentials provided in initial command
-			// authData := parts[2] // In a real implementation, we'd decode base64 and parse username/password
-			mockConn.AuthUser = "testuser"
-			mockConn.AuthPass = "testpass"
-
-			_, _ = writer.WriteString("235 Authentication successful\r\n")
-			writer.Flush()
+			authData = parts[2]
 		} else {
-			// Challenge/response mode
 			_, _ = writer.WriteString("334 \r\n")
 			writer.Flush()
-
-			authData, _ := reader.ReadString('\n')
-			_ = strings.TrimSpace(authData)
-			// In a real implementation, we'd decode base64 and parse username/password
-			mockConn.AuthUser = "testuser"
-			mockConn.AuthPass = "testpass"
-
-			_, _ = writer.WriteString("235 Authentication successful\r\n")
-			writer.Flush()
+			authData, _ = reader.ReadString('\n')
 		}
+		// PLAIN is base64("authzid\x00user\x00pass").
+		fields := strings.Split(decodeBase64(authData), "\x00")
+		if len(fields) != plainAuthFields {
+			_, _ = writer.WriteString("501 Malformed PLAIN credentials\r\n")
+			writer.Flush()
+			return
+		}
+		mockConn.AuthUser = fields[1]
+		mockConn.AuthPass = fields[2]
+
+		_, _ = writer.WriteString("235 Authentication successful\r\n")
+		writer.Flush()
 
 	case "LOGIN":
 		_, _ = writer.WriteString("334 VXNlcm5hbWU6\r\n") // "Username:" in base64
 		writer.Flush()
 
 		username, _ := reader.ReadString('\n')
-		_ = username
-		mockConn.AuthUser = strings.TrimSpace(username)
+		mockConn.AuthUser = decodeBase64(username)
 
 		_, _ = writer.WriteString("334 UGFzc3dvcmQ6\r\n") // "Password:" in base64
 		writer.Flush()
 
 		password, _ := reader.ReadString('\n')
-		_ = password
-		mockConn.AuthPass = strings.TrimSpace(password)
+		mockConn.AuthPass = decodeBase64(password)
 
 		_, _ = writer.WriteString("235 Authentication successful\r\n")
 		writer.Flush()
@@ -420,8 +446,20 @@ func (s *MockSMTPServer) handleDATA(reader *bufio.Reader, writer *bufio.Writer, 
 
 	mockConn.Data = dataBuilder.String()
 
-	_, _ = writer.WriteString("250 OK: message accepted\r\n")
+	reply := "250 OK: message accepted"
+	if s.DataEndResponse != "" {
+		reply = s.DataEndResponse
+	}
+	_, _ = writer.WriteString(reply + "\r\n")
 	writer.Flush()
+}
+
+func decodeBase64(s string) string {
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(s))
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // generateTestCert creates a self-signed certificate for testing.

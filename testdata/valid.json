@@ -13,5 +13,6 @@
     "allowed_hosts": ["test.com", "example.com"],
     "allowed_senders": "*",
     "timeout_secs": 60,
+    "smtp_timeout_secs": 45,
     "log_level": "error"
 }
