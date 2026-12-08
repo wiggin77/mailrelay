@@ -5,17 +5,32 @@
 ![Go version](https://img.shields.io/github/go-mod/go-version/wiggin77/mailrelay)
 [![License](https://img.shields.io/github/license/wiggin77/mailrelay)](LICENSE)
 
-`mailrelay` is a simple mail relay that can take unauthenticated SMTP emails (e.g. over port 25) and relay them to authenticated, TLS-enabled SMTP servers. Plus it's easy to configure.
-
-Prebuilt binaries are available [here](https://github.com/wiggin77/mailrelay/releases/latest) for Linux (amd64, arm64), MacOS (amd64, arm64), Windows (amd64) and OpenBSD (amd64). Each release includes a `SHA256SUMS` file for verifying downloads.
+`mailrelay` is a simple mail relay that accepts unauthenticated, unencrypted SMTP email and relays it to an authenticated, TLS-enabled SMTP server. Plus it's easy to configure.
 
 ## Use case
 
-Some older appliances such as scanners, multi-function printers, RAID cards or NAS boxes with monitoring, can only send email without any authentication or encryption over port 25. `mailrelay` can send those emails to your Gmail, Fastmail or other provider.
+Some older appliances such as scanners, multi-function printers, RAID cards or NAS boxes with monitoring can only send email without any authentication or encryption. `mailrelay` can send those emails to your Gmail, Fastmail or other provider.
 
-Run `mailrelay` on a local PC or server and set your device (e.g. scanner) to send mail to it.
+Run `mailrelay` on a local PC or server and set your device (e.g. scanner) to send mail to it. `mailrelay` listens on port 2525 by default. If your device can only send to port 25, set `local_listen_port` to `25` (see [Running as a systemd service](#running-as-a-systemd-service) for the permission this needs).
 
-`mailrelay` can be compiled for any Go supported platform including Linux, MacOS, Windows.
+## Installing
+
+Prebuilt binaries are available [here](https://github.com/wiggin77/mailrelay/releases/latest) for Linux (amd64, arm64), macOS (amd64, arm64), Windows (amd64) and OpenBSD (amd64). Each release includes a `SHA256SUMS` file for verifying downloads.
+
+On Linux, for example:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+sudo install -m 755 mailrelay-linux-amd64 /usr/local/bin/mailrelay
+```
+
+To build from source instead (requires Go 1.27.4 or newer):
+
+```bash
+go install github.com/wiggin77/mailrelay@latest
+```
+
+or clone the repository and run `make build`.
 
 ## Encryption
 
@@ -27,19 +42,15 @@ These connections usually use port 587.
 
 Prebuilt binaries use Go 1.27, whose TLS client rejects SHA-1 handshake signatures and RSA keys shorter than 1024 bits, and offers post-quantum key exchange (a larger TLS hello that some old servers mishandle). If an old SMTP server fails the TLS handshake, run `mailrelay` with the older defaults by setting the environment variable `GODEBUG=tlssha1=1,rsa1024min=0,tlsmlkem=0,tlssecpmlkem=0` (in a systemd unit, add `Environment=GODEBUG=...` under `[Service]`).
 
-## Testing your configuration
+## Configuration
 
-You can send a test email using the `-test` flag. A email will be sent using the SMTP provider specified in your `mailrelay.json` configuration.
+`mailrelay` reads a JSON file, `/etc/mailrelay.json` by default. Use `-config` to read a different file:
 
 ```bash
-./mailrelay -config=./mailrelay.json -test -sender=dlauder@warpmail.net -rcpt=ender.wiggin@warpmail.net
+mailrelay -config=/home/myname/mailrelay.json
 ```
 
-## Example (Linux)
-
-On local PC (192.168.1.54) create file `/etc/mailrelay.json` with contents:
-
-/etc/mailrelay.json
+Example for Fastmail:
 
 ```json
 {
@@ -48,58 +59,108 @@ On local PC (192.168.1.54) create file `/etc/mailrelay.json` with contents:
     "smtp_starttls": false,
     "smtp_username": "username@fastmail.com",
     "smtp_password": "secretAppPassword",
-    "smtp_max_email_size": 10485760,
-    "smtp_login_auth_type": false,
-    "smtp_helo": "smtp.example.com",
     "local_listen_ip": "0.0.0.0",
     "local_listen_port": 2525,
-    "allowed_hosts": ["*"],
-    "timeout_secs": 30
+    "allowed_senders": "/etc/mailrelay-senders.txt"
 }
 ```
 
-Notes on the configuration:
-
-- `smtp_helo` is optional - when given the client will present itself
-  to the upstream with the given name.
-- `smtp_username` is optional - if given the client will attempt to
-  authenticate itself with the server.  You should also give a password
-  in this case.
-- `smtp_timeout_secs` is optional (default 60) - how long to wait for the
-  upstream server to respond or accept data before giving up on a relay
-  attempt. The timer restarts whenever the upstream server makes progress,
-  so large messages on slow links are not cut off, but a whole relay attempt
-  is capped at 5 times this value (5 minutes by default). Either way the
-  sending device is told to retry later. Raise it if large messages over a
-  slow uplink take longer than that cap to upload.
-- `allowed_senders` is optional (default `"*"`, anyone may send). Set it to
-  the path of a file listing the IP addresses and CIDR ranges (e.g.
-  `192.168.1.0/24`) allowed to send through `mailrelay`, one per line. Blank
-  lines and lines starting with `#` are ignored, and `mailrelay` refuses to
-  start if any other line is not a valid address or range. To test an address,
-  run `mailrelay -checkIP -ip=192.168.1.100`.
-- `timeout_secs` (default 300) is how long a sending device may stay idle
-  before `mailrelay` disconnects it.
-
-Run `mailrelay`,
-
-```Bash
-./mailrelay
-```
-
-Default location for configuration file is `/etc/mailrelay.json` but can be changed via `--config` flag. For example,
+The file contains your SMTP password, so make it readable only by the user that runs `mailrelay`:
 
 ```bash
-mailrelay --config=/home/myname/mailrelay.json
+sudo chmod 600 /etc/mailrelay.json
+```
+
+> **Restrict who can send.** With `allowed_senders` left at its default (`"*"`) and `local_listen_ip` at `0.0.0.0`, anyone who can reach the port can send mail through your account. Set `allowed_senders` to a file listing your devices, and listen only on a LAN address if the host is reachable from the internet.
+
+### Settings
+
+Upstream SMTP server:
+
+| Setting | Default | Description |
+|---|---|---|
+| `smtp_server` | (required) | Hostname of your provider's SMTP server. |
+| `smtp_port` | `465` | Port of the SMTP server. Usually 465 for implicit TLS or 587 for STARTTLS. |
+| `smtp_starttls` | `false` | Connect without encryption, then upgrade with STARTTLS. See [Encryption](#encryption). |
+| `smtp_login_auth_type` | `false` | Use the legacy LOGIN authentication method instead of PLAIN. |
+| `smtp_username` | (none) | Username for authentication. If omitted, `mailrelay` does not authenticate. |
+| `smtp_password` | (none) | Password for authentication. Many providers require an app-specific password. |
+| `smtp_helo` | `localhost` | Name `mailrelay` gives the upstream server in its HELO greeting. |
+| `smtp_skip_cert_verify` | `false` | Accept any TLS certificate from the upstream server. Only for servers with self-signed or expired certificates, as it allows interception. |
+| `smtp_timeout_secs` | `60` | How long to wait for the upstream server to respond or accept data (1 to 3600). The timer restarts whenever the upstream makes progress, so large messages on slow links are not cut off, but a whole relay attempt is capped at 5 times this value (5 minutes by default). Either way the sending device is told to retry later. Raise it if large messages over a slow uplink take longer than that cap to upload. |
+
+Local listener (where your devices send mail):
+
+| Setting | Default | Description |
+|---|---|---|
+| `local_listen_ip` | `0.0.0.0` | Address to listen on. `0.0.0.0` means all interfaces. |
+| `local_listen_port` | `2525` | Port to listen on. |
+| `allowed_senders` | `"*"` | `"*"` lets any IP address send. Otherwise, the path of a file listing the IP addresses and CIDR ranges (e.g. `192.168.1.0/24`) allowed to send, one per line. Blank lines and lines starting with `#` are ignored, and `mailrelay` refuses to start if any other line is not a valid address or range. |
+| `allowed_hosts` | `["*"]` | Recipient domains to accept mail for. `"*"` accepts any recipient. |
+| `smtp_max_email_size` | `83886080` (80 MB) | Largest message accepted, in bytes. Keep it at or below your provider's limit. |
+| `timeout_secs` | `300` | How long a sending device may stay idle before `mailrelay` disconnects it (1 to 3600). |
+| `log_level` | `info` | One of `debug`, `info`, `warning` or `error`. |
+
+Example `allowed_senders` file:
+
+```text
+# Office scanner
+192.168.1.20
+# Lab network
+10.0.5.0/24
+```
+
+### Command-line flags
+
+| Flag | Description |
+|---|---|
+| `-config=<file>` | Config file to read. Default `/etc/mailrelay.json`. |
+| `-verbose` | Log at debug level, overriding `log_level`. |
+| `-test -sender=<address> -rcpt=<address>` | Send a test email and exit. See [Testing your configuration](#testing-your-configuration). |
+| `-checkIP -ip=<address>` | Report whether `allowed_senders` lets an address send, then exit. Does not start the server. |
+
+## Testing your configuration
+
+Use the `-test` flag to send a test email through your SMTP provider:
+
+```bash
+./mailrelay -config=./mailrelay.json -test -sender=me@example.com -rcpt=you@example.com
+```
+
+`-test` starts its own copy of the relay on `local_listen_port` and sends the message to it from `127.0.0.1`, so:
+
+- stop any running `mailrelay` first, or the test fails with "address already in use".
+- if `allowed_senders` is a file, it must include `127.0.0.1`, or the test is rejected with `550 5.7.1`.
+
+To check an address against `allowed_senders` without sending anything:
+
+```bash
+./mailrelay -checkIP -ip=192.168.1.20
+```
+
+## Example (Linux)
+
+On a local PC (192.168.1.54), create `/etc/mailrelay.json` as in [Configuration](#configuration), then run:
+
+```bash
+mailrelay
 ```
 
 Configure your scanner or other device to send SMTP mail to server `192.168.1.54:2525`. Each email will be relayed to `smtp.fastmail.com` using the credentials above, including any file attachments.
 
-## Example 2 (Linux - Systemd service)
+## Running as a systemd service
 
-Create configuration file as above, and also create,
+Install the binary to `/usr/local/bin/mailrelay` as in [Installing](#installing), and create the config file as above. Then create a system user to run it and give that user the config file:
 
-/etc/systemd/system/mailrelay.service
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin mailrelay
+sudo chown mailrelay /etc/mailrelay.json
+sudo chmod 600 /etc/mailrelay.json
+```
+
+If you use an `allowed_senders` file, it must be readable by that user too.
+
+Create `/etc/systemd/system/mailrelay.service`:
 
 ```ini
 [Unit]
@@ -109,35 +170,39 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+User=mailrelay
 Restart=always
 RestartSec=5
 ExecStart=/usr/local/bin/mailrelay
+# Only needed to listen on a port below 1024, such as 25.
+#AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Copy `mailrelay` to `/usr/local/bin/`.
+Start it now and at every boot:
 
-Run,
-
-```Bash
-sudo systemctl start mailrelay
-sudo systemctl enable mailrelay
+```bash
+sudo systemctl enable --now mailrelay
 ```
 
-Now `mailrelay` runs as a service daemon and will automatically start after reboot.
+Logs go to the journal:
+
+```bash
+journalctl -u mailrelay -f
+```
 
 ## Releasing
 
-Releases are built by GitHub Actions. Push a tag starting with `v` from `master`:
+Releases are built by GitHub Actions. Versions follow [semantic versioning](https://semver.org). Push a tag starting with `v` on a commit that is on `master`:
 
 ```bash
-git tag v1.06
-git push origin v1.06
+git tag -a v1.2.0 -m v1.2.0
+git push origin v1.2.0
 ```
 
-The [release workflow](.github/workflows/release.yml) runs the tests, builds binaries for every platform with `make dist`, and publishes a GitHub release with notes generated from the pull requests merged since the previous tag. Tags containing a `-` (e.g. `v1.06-rc1`) are published as pre-releases. Run `make dist` locally to produce the same binaries in `dist/`.
+The [release workflow](.github/workflows/release.yml) refuses tags whose commit is not on `master`. It runs the tests, builds binaries for every platform with `make dist`, and publishes a GitHub release with notes generated from the pull requests merged since the previous tag. Tags containing a `-` (e.g. `v1.2.0-rc1`) are published as pre-releases. Run `make dist` locally to produce the same binaries in `dist/`.
 
 ## Feedback
 

@@ -266,7 +266,11 @@ func writeBody(conn *smtp.Client, sender string) error {
 	if err != nil {
 		return err
 	}
-	defer wc.Close()
-	_, err = fmt.Fprintf(wc, "From: %s\nSubject: Test message\n\nThis is a test email from mailrelay.\n", sender)
-	return err
+	body := fmt.Sprintf("From: %s\nSubject: Test message\n\nThis is a test email from mailrelay.\n", sender)
+	if _, err := io.WriteString(wc, body); err != nil {
+		_ = wc.Close()
+		return err
+	}
+	// The server's verdict on the message is the reply read by Close.
+	return wc.Close()
 }
