@@ -193,17 +193,6 @@ Logs go to the journal:
 journalctl -u mailrelay -f
 ```
 
-## Releasing
-
-Releases are built by GitHub Actions. Versions follow [semantic versioning](https://semver.org). Push a tag starting with `v` on a commit that is on `master`:
-
-```bash
-git tag -a v1.2.0 -m v1.2.0
-git push origin v1.2.0
-```
-
-The [release workflow](.github/workflows/release.yml) refuses tags whose commit is not on `master`. It runs the tests, builds binaries for every platform with `make dist`, and publishes a GitHub release with notes generated from the pull requests merged since the previous tag. Tags containing a `-` (e.g. `v1.2.0-rc1`) are published as pre-releases. Run `make dist` locally to produce the same binaries in `dist/`.
-
 ## Feedback
 
 Send any questions or comments to wiggin77@warpmail.net
