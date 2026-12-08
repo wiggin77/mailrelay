@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/jpillora/ipfilter"
 	"github.com/phires/go-guerrilla/mail"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,9 +40,7 @@ func TestSendMail_STARTTLS(t *testing.T) {
 	}
 
 	// Allow IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		BlockByDefault: false,
-	})
+	useSendersFilter(t, allowAllSenders())
 
 	// Send email
 	err := sendMail(envelope, config)
@@ -97,9 +94,7 @@ func TestSendMail_ImplicitTLS(t *testing.T) {
 	}
 
 	// Allow IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		BlockByDefault: false,
-	})
+	useSendersFilter(t, allowAllSenders())
 
 	// Send email
 	err := sendMail(envelope, config)
@@ -154,9 +149,7 @@ func TestSendMail_TLSWithAuthentication(t *testing.T) {
 	}
 
 	// Allow IP
-	AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-		BlockByDefault: false,
-	})
+	useSendersFilter(t, allowAllSenders())
 
 	// Send email
 	err := sendMail(envelope, config)
@@ -168,8 +161,8 @@ func TestSendMail_TLSWithAuthentication(t *testing.T) {
 	assert.Equal(t, "sender@test.com", conn.From)
 	assert.Equal(t, []string{"recipient@example.com"}, conn.To)
 	assert.True(t, conn.UsedTLS, "Connection should use TLS")
-	assert.NotEmpty(t, conn.AuthUser, "Authentication should have been used")
-	assert.NotEmpty(t, conn.AuthPass, "Authentication should have been used")
+	assert.Equal(t, "tlsuser", conn.AuthUser)
+	assert.Equal(t, "tlspass", conn.AuthPass)
 
 	// Verify command sequence (STARTTLS should come before AUTH)
 	starttlsIndex := -1
@@ -227,9 +220,7 @@ func TestSendMail_TLSSkipVerify(t *testing.T) {
 			}
 
 			// Allow IP
-			AllowedSendersFilter = ipfilter.New(ipfilter.Options{
-				BlockByDefault: false,
-			})
+			useSendersFilter(t, allowAllSenders())
 
 			// Send email
 			err := sendMail(envelope, config)

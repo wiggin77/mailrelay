@@ -5,7 +5,7 @@
 
 `mailrelay` is a simple mail relay that can take unauthenticated SMTP emails (e.g. over port 25) and relay them to authenticated, TLS-enabled SMTP servers. Plus it's easy to configure.
 
-Prebuilt binaries are available [here](https://github.com/wiggin77/mailrelay/releases/latest) for Linux, MacOS, Windows, OpenBSD.
+Prebuilt binaries are available [here](https://github.com/wiggin77/mailrelay/releases/latest) for Linux (amd64, arm64), MacOS (amd64, arm64), Windows (amd64) and OpenBSD (amd64). Each release includes a `SHA256SUMS` file for verifying downloads.
 
 ## Use case
 
@@ -22,6 +22,8 @@ using TLS at the socket level. This is in accordance with [RFC 8314 section 3](h
 
 However, some providers do not adhere to this recommendation (I'm looking at you Office365!) and only support the legacy STARTTLS command, which expects a non-encrypted socket connection at first, which is then upgraded to TLS. To enable this, set `smtp_starttls` to `true` in your config. You may also need to set `smtp_login_auth_type` to `true` which enables the legacy [LOGIN authentication](https://www.ietf.org/archive/id/draft-murchison-sasl-login-00.txt) method.
 These connections usually use port 587.
+
+Prebuilt binaries use Go 1.27, whose TLS client rejects SHA-1 handshake signatures and RSA keys shorter than 1024 bits, and offers post-quantum key exchange (a larger TLS hello that some old servers mishandle). If an old SMTP server fails the TLS handshake, run `mailrelay` with the older defaults by setting the environment variable `GODEBUG=tlssha1=1,rsa1024min=0,tlsmlkem=0,tlssecpmlkem=0` (in a systemd unit, add `Environment=GODEBUG=...` under `[Service]`).
 
 ## Testing your configuration
 
@@ -61,6 +63,21 @@ Notes on the configuration:
 - `smtp_username` is optional - if given the client will attempt to
   authenticate itself with the server.  You should also give a password
   in this case.
+- `smtp_timeout_secs` is optional (default 60) - how long to wait for the
+  upstream server to respond or accept data before giving up on a relay
+  attempt. The timer restarts whenever the upstream server makes progress,
+  so large messages on slow links are not cut off, but a whole relay attempt
+  is capped at 5 times this value (5 minutes by default). Either way the
+  sending device is told to retry later. Raise it if large messages over a
+  slow uplink take longer than that cap to upload.
+- `allowed_senders` is optional (default `"*"`, anyone may send). Set it to
+  the path of a file listing the IP addresses and CIDR ranges (e.g.
+  `192.168.1.0/24`) allowed to send through `mailrelay`, one per line. Blank
+  lines and lines starting with `#` are ignored, and `mailrelay` refuses to
+  start if any other line is not a valid address or range. To test an address,
+  run `mailrelay -checkIP -ip=192.168.1.100`.
+- `timeout_secs` (default 300) is how long a sending device may stay idle
+  before `mailrelay` disconnects it.
 
 Run `mailrelay`,
 
@@ -108,6 +125,17 @@ sudo systemctl enable mailrelay
 ```
 
 Now `mailrelay` runs as a service daemon and will automatically start after reboot.
+
+## Releasing
+
+Releases are built by GitHub Actions. Push a tag starting with `v` from `master`:
+
+```bash
+git tag v1.06
+git push origin v1.06
+```
+
+The [release workflow](.github/workflows/release.yml) runs the tests, builds binaries for every platform with `make dist`, and publishes a GitHub release with notes generated from the pull requests merged since the previous tag. Tags containing a `-` (e.g. `v1.06-rc1`) are published as pre-releases. Run `make dist` locally to produce the same binaries in `dist/`.
 
 ## Feedback
 

@@ -21,6 +21,43 @@ func TestConfigDefaults(t *testing.T) {
 	assert.Equal(t, []string{"*"}, cfg.AllowedHosts)
 	assert.Equal(t, "*", cfg.AllowedSenders)
 	assert.Equal(t, DefaultTimeoutSecs, cfg.TimeoutSecs)
+	assert.Equal(t, DefaultSMTPTimeoutSecs, cfg.SMTPTimeoutSecs)
+}
+
+func TestValidateConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		modify  func(cfg *mailRelayConfig)
+		wantErr string
+	}{
+		{"defaults with server", func(_ *mailRelayConfig) {}, ""},
+		{"missing smtp_server", func(cfg *mailRelayConfig) { cfg.SMTPServer = "" }, "smtp_server"},
+		{"smtp_port too low", func(cfg *mailRelayConfig) { cfg.SMTPPort = 0 }, "smtp_port"},
+		{"smtp_port too high", func(cfg *mailRelayConfig) { cfg.SMTPPort = 65536 }, "smtp_port"},
+		{"local_listen_port too low", func(cfg *mailRelayConfig) { cfg.LocalListenPort = 0 }, "local_listen_port"},
+		{"smtp_max_email_size too small", func(cfg *mailRelayConfig) { cfg.MaxEmailSize = MinEmailSizeBytes - 1 }, "smtp_max_email_size"},
+		{"timeout_secs too low", func(cfg *mailRelayConfig) { cfg.TimeoutSecs = 0 }, "timeout_secs"},
+		{"timeout_secs too high", func(cfg *mailRelayConfig) { cfg.TimeoutSecs = MaxTimeoutSecs + 1 }, "timeout_secs"},
+		{"smtp_timeout_secs too low", func(cfg *mailRelayConfig) { cfg.SMTPTimeoutSecs = 0 }, "smtp_timeout_secs"},
+		{"smtp_timeout_secs too high", func(cfg *mailRelayConfig) { cfg.SMTPTimeoutSecs = MaxTimeoutSecs + 1 }, "smtp_timeout_secs"},
+		{"smtp_timeout_secs at max", func(cfg *mailRelayConfig) { cfg.SMTPTimeoutSecs = MaxTimeoutSecs }, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cfg mailRelayConfig
+			configDefaults(&cfg)
+			cfg.SMTPServer = "smtp.test.com"
+			tt.modify(&cfg)
+
+			err := validateConfig(&cfg)
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
 }
 
 func TestLoadConfig(t *testing.T) {
@@ -45,6 +82,7 @@ func TestLoadConfig(t *testing.T) {
 				assert.Equal(t, 2525, cfg.LocalListenPort)
 				assert.Equal(t, []string{"test.com", "example.com"}, cfg.AllowedHosts)
 				assert.Equal(t, 60, cfg.TimeoutSecs)
+				assert.Equal(t, 45, cfg.SMTPTimeoutSecs)
 			},
 		},
 		{
@@ -60,6 +98,7 @@ func TestLoadConfig(t *testing.T) {
 				assert.Equal(t, DefaultLocalListenIP, cfg.LocalListenIP)
 				assert.Equal(t, DefaultLocalListenPort, cfg.LocalListenPort)
 				assert.Equal(t, []string{"*"}, cfg.AllowedHosts)
+				assert.Equal(t, DefaultSMTPTimeoutSecs, cfg.SMTPTimeoutSecs)
 			},
 		},
 		{

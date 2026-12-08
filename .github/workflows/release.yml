@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+
+    - name: Run tests
+      run: go test ./...
+
+    - name: Build release binaries
+      run: make dist
+
+    - name: Create GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        flags=()
+        if [[ "$TAG" == *-* ]]; then
+          flags+=(--prerelease)
+        fi
+        gh release create "$TAG" dist/* \
+          --title "$TAG" \
+          --generate-notes \
+          --verify-tag \
+          "${flags[@]}"
