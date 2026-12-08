@@ -140,6 +140,16 @@ func TestRelay_EndToEnd(t *testing.T) {
 	assert.Contains(t, conn.Commands, "EHLO relay.test.com")
 }
 
+func TestSendTest_ReportsRejection(t *testing.T) {
+	useSendersFilter(t, blockAllFilter(t))
+	upstream := startUpstream(t)
+	port := startRelay(t, upstream.Port(), nil)
+
+	err := sendTest("sender@test.com", "recipient@example.com", port)
+	require.Error(t, err)
+	assert.Equal(t, 550, smtpCode(t, err))
+}
+
 func TestRelay_Rejected(t *testing.T) {
 	tests := []struct {
 		name     string
