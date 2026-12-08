@@ -1,7 +1,9 @@
 # mailrelay
 
-![Build Status](https://github.com/wiggin77/mailrelay/actions/workflows/ci.yml/badge.svg)
-![Report Card](https://goreportcard.com/badge/github.com/wiggin77/mailrelay)
+[![CI](https://github.com/wiggin77/mailrelay/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/wiggin77/mailrelay/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/wiggin77/mailrelay)](https://github.com/wiggin77/mailrelay/releases/latest)
+![Go version](https://img.shields.io/github/go-mod/go-version/wiggin77/mailrelay)
+[![License](https://img.shields.io/github/license/wiggin77/mailrelay)](LICENSE)
 
 `mailrelay` is a simple mail relay that can take unauthenticated SMTP emails (e.g. over port 25) and relay them to authenticated, TLS-enabled SMTP servers. Plus it's easy to configure.
 
