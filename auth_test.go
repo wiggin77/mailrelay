@@ -24,11 +24,19 @@ func TestLoginAuthStart(t *testing.T) {
 		password: "testpass",
 	}
 
-	method, resp, err := auth.Start(&smtp.ServerInfo{})
+	method, resp, err := auth.Start(&smtp.ServerInfo{Name: "smtp.test", TLS: true})
 
 	assert.NoError(t, err)
 	assert.Equal(t, "LOGIN", method)
 	assert.Empty(t, resp)
+}
+
+func TestLoginAuthStart_RefusesUnencrypted(t *testing.T) {
+	auth := &loginAuth{username: "testuser", password: "testpass"}
+
+	_, _, err := auth.Start(&smtp.ServerInfo{Name: "smtp.test", TLS: false})
+
+	assert.ErrorContains(t, err, "unencrypted connection")
 }
 
 func TestLoginAuthNext(t *testing.T) {

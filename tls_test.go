@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"net"
+	"net/smtp"
+	"strconv"
 	"testing"
 
 	"github.com/phires/go-guerrilla/mail"
@@ -240,4 +244,25 @@ func TestSendMail_TLSSkipVerify(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDialUpstream_PlainAuthOverImplicitTLS(t *testing.T) {
+	setupTestLogger(t)
+	server := NewMockSMTPServer(t)
+	server.RequireAuth = true
+	require.NoError(t, server.StartTLS())
+	defer server.Stop()
+
+	config := &relayConfig{Server: server.Address(), Port: server.Port(), SkipVerify: true}
+	addr := net.JoinHostPort(server.Address(), strconv.Itoa(server.Port()))
+	conn, err := dialUpstream(addr, config, &tls.Config{InsecureSkipVerify: true})
+	require.NoError(t, err)
+
+	// net/smtp waives its TLS requirement for PLAIN auth to localhost, so use another name.
+	const host = "smtp.example.com"
+	client, err := smtp.NewClient(conn, host)
+	require.NoError(t, err)
+	require.NoError(t, client.Auth(smtp.PlainAuth("", "relayuser", "relaypass", host)))
+	require.NoError(t, client.Quit())
+	assert.Equal(t, "relayuser", waitForUpstream(t, server).AuthUser)
 }

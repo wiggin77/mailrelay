@@ -26,6 +26,8 @@ const (
 	sleepDurationMs = 10
 	minAuthParts    = 2
 	plainAuthFields = 3
+	// testUpstreamHost is a name for the mock that net/smtp does not treat as localhost.
+	testUpstreamHost = "smtp.test"
 )
 
 // MockSMTPServer represents a mock SMTP server for testing.
@@ -52,16 +54,18 @@ type MockSMTPServer struct {
 	CustomResponses  map[string]string
 	DataEndResponse  string // Reply to the end of DATA, if not the default 250
 	ImplicitTLS      bool   // True if server uses implicit TLS (like port 465)
+	NoSTARTTLS       bool   // Refuse STARTTLS, like a server that does not offer it
 }
 
 type MockConnection struct {
-	Commands []string
-	From     string
-	To       []string
-	Data     string
-	AuthUser string
-	AuthPass string
-	UsedTLS  bool
+	Commands    []string
+	From        string
+	To          []string
+	Data        string
+	AuthUser    string
+	AuthPass    string
+	UsedTLS     bool
+	AuthOverTLS bool
 }
 
 // NewMockSMTPServer creates a new mock SMTP server.
@@ -134,6 +138,16 @@ func (s *MockSMTPServer) StartTLS() error {
 	return nil
 }
 
+// CertPool returns a pool that trusts the server's self-signed certificate.
+func (s *MockSMTPServer) CertPool() *x509.CertPool {
+	pool := x509.NewCertPool()
+	cert, err := x509.ParseCertificate(s.tlsConfig.Certificates[0].Certificate[0])
+	if err == nil {
+		pool.AddCert(cert)
+	}
+	return pool
+}
+
 // Stop stops the mock SMTP server.
 func (s *MockSMTPServer) Stop() {
 	s.mu.Lock()
@@ -167,6 +181,13 @@ func (s *MockSMTPServer) GetLastConnection() *MockConnection {
 		return nil
 	}
 	return &s.Connections[len(s.Connections)-1]
+}
+
+// AllConnections returns a copy of the recorded connections.
+func (s *MockSMTPServer) AllConnections() []MockConnection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]MockConnection(nil), s.Connections...)
 }
 
 // Reset clears all recorded connections.
@@ -273,6 +294,11 @@ func (s *MockSMTPServer) handleConnection(conn net.Conn) {
 		case "EHLO", "HELO":
 			s.handleEHLO(writer)
 		case smtpSTARTTLS:
+			if s.NoSTARTTLS {
+				_, _ = writer.WriteString("502 Command not implemented\r\n")
+				writer.Flush()
+				continue
+			}
 			tlsConn, newReader, newWriter, upgraded := s.handleSTARTTLS(conn, reader, writer, &mockConn)
 			if upgraded {
 				// Connection was upgraded to TLS, switch to new connection
@@ -350,6 +376,7 @@ func (s *MockSMTPServer) handleAUTH(parts []string, reader *bufio.Reader, writer
 	}
 
 	authType := strings.ToUpper(parts[1])
+	mockConn.AuthOverTLS = mockConn.UsedTLS
 
 	switch authType {
 	case "PLAIN":
@@ -486,7 +513,7 @@ func generateTestCert() (tls.Certificate, error) {
 		KeyUsage:    x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		IPAddresses: []net.IP{net.IPv4(ipOctet127, 0, 0, 1), net.IPv6loopback},
-		DNSNames:    []string{"localhost"},
+		DNSNames:    []string{"localhost", testUpstreamHost},
 	}
 
 	// Generate the certificate

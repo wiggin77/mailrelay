@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"fmt"
+	"crypto/x509"
 	"net"
 	"net/smtp"
 	"net/textproto"
@@ -19,6 +19,13 @@ import (
 const relayAttemptFactor = 5
 
 var errSenderNotAllowed = errors.New("not allowed to send email")
+
+// Tests replace these to reach local servers under a non-localhost name, because net/smtp
+// relaxes its TLS checks for localhost.
+var (
+	upstreamDialAddr = func(addr string) string { return addr }
+	upstreamRootCAs  *x509.CertPool
+)
 
 // messageError marks an upstream failure for this message, not for the relay's own setup.
 type messageError struct {
@@ -98,6 +105,7 @@ func sendMail(e *mail.Envelope, config *relayConfig) error {
 		// enabled in trusted network environments.
 		InsecureSkipVerify: config.SkipVerify,
 		ServerName:         config.Server,
+		RootCAs:            upstreamRootCAs,
 	}
 
 	conn, err := dialUpstream(server, config, tlsconfig)
@@ -165,21 +173,23 @@ func dialUpstream(server string, config *relayConfig, tlsconfig *tls.Config) (ne
 	ctx, cancel := context.WithDeadline(context.Background(), hardDeadline)
 	defer cancel()
 
-	var conn net.Conn
-	var err error
 	dialer := &net.Dialer{Timeout: timeout}
-	if config.STARTTLS {
-		if conn, err = dialer.DialContext(ctx, "tcp", server); err != nil {
-			return nil, errors.Wrap(err, "dial error")
-		}
-	} else {
-		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: tlsconfig}
-		if conn, err = tlsDialer.DialContext(ctx, "tcp", server); err != nil {
-			return nil, errors.Wrap(err, "TLS dial error")
-		}
+	rawConn, err := dialer.DialContext(ctx, "tcp", upstreamDialAddr(server))
+	if err != nil {
+		return nil, errors.Wrap(err, "dial error")
 	}
-	// STARTTLS layers TLS on top of this conn, so the timeout covers the upgraded session too.
-	return &idleTimeoutConn{Conn: conn, timeout: timeout, hardDeadline: hardDeadline}, nil
+	conn := &idleTimeoutConn{Conn: rawConn, timeout: timeout, hardDeadline: hardDeadline}
+	if config.STARTTLS {
+		return conn, nil
+	}
+
+	// net/smtp sends PLAIN credentials only over a *tls.Conn, so TLS must wrap the timeout conn.
+	tlsConn := tls.Client(conn, tlsconfig)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = tlsConn.Close()
+		return nil, errors.Wrap(err, "TLS handshake error")
+	}
+	return tlsConn, nil
 }
 
 func handshake(client *smtp.Client, config *relayConfig, tlsConfig *tls.Config) error {
@@ -195,26 +205,23 @@ func handshake(client *smtp.Client, config *relayConfig, tlsConfig *tls.Config) 
 		}
 	}
 
-	var auth smtp.Auth
-
+	if config.Username == "" {
+		return nil
+	}
+	auth := smtp.PlainAuth("", config.Username, config.Password, config.Server)
 	if config.LoginAuthType {
 		auth = LoginAuth(config.Username, config.Password)
-	} else if config.Username != "" {
-		auth = smtp.PlainAuth("", config.Username, config.Password, config.Server)
 	}
-
-	if auth != nil {
-		if err := client.Auth(auth); err != nil {
-			return errors.Wrap(err, "auth error")
-		}
+	if err := client.Auth(auth); err != nil {
+		return errors.Wrap(err, "auth error")
 	}
 	return nil
 }
 
 func closeConn(c closeable, what string) {
 	err := c.Close()
-	if err != nil {
-		fmt.Printf("Error closing %s: %v\n", what, err)
+	if err != nil && !errors.Is(err, net.ErrClosed) {
+		Logger.Warnf("error closing %s: %v", what, err)
 	}
 }
 
