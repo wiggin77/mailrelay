@@ -367,3 +367,42 @@ func TestRelay_NeverEndingUpstreamGets451BeforeGatewayTimeout(t *testing.T) {
 	assert.GreaterOrEqual(t, elapsed, relayAttemptTimeout(smtpTimeoutSecs)-100*time.Millisecond)
 	assert.Less(t, elapsed, gatewaySaveTimeout(smtpTimeoutSecs))
 }
+
+func TestRelay_RcptCheckWaitsForBusyWorkers(t *testing.T) {
+	const goGuerrillaRcptTimeout = 5 * time.Second
+	const smtpTimeoutSecs = 7
+	useSendersFilter(t, senderFilterOf(t, "127.0.0.1"))
+	upstream := NewMockSMTPServer(t)
+	upstream.StallCommands["DATA"] = true
+	require.NoError(t, upstream.Start())
+	port := startRelay(t, upstream.Port(), func(cfg *mailRelayConfig) {
+		cfg.SMTPTimeoutSecs = smtpTimeoutSecs
+	})
+	// Registered after startRelay so it runs first: the relay's shutdown waits for a stuck delivery.
+	t.Cleanup(upstream.Stop)
+
+	for range saveWorkersSize {
+		go func() {
+			_ = relayMessage(port, "busy@test.com", "recipient@example.com", "Subject: Busy\r\n\r\nbody\r\n")
+		}()
+	}
+	require.Eventually(t, func() bool {
+		upstream.mu.Lock()
+		defer upstream.mu.Unlock()
+		return len(upstream.open) == saveWorkersSize
+	}, upstreamWait, upstreamPoll, "every save worker should be stuck on the upstream")
+
+	c := dialRaw(t, port)
+	code, _ := c.cmd("EHLO client.test")
+	require.Equal(t, 250, code)
+	code, _ = c.cmd("MAIL FROM:<sender@test.com>")
+	require.Equal(t, 250, code)
+
+	start := time.Now()
+	require.NoError(t, c.conn.SetDeadline(start.Add(3*smtpTimeoutSecs*time.Second)))
+	require.NoError(t, c.text.PrintfLine("RCPT TO:<recipient@example.com>"))
+	code, msg, err := c.text.ReadResponse(0)
+	require.NoError(t, err)
+	assert.Equal(t, 250, code, msg)
+	assert.Greater(t, time.Since(start), goGuerrillaRcptTimeout, "the check should have waited for a free worker")
+}
