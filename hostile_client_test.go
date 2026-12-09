@@ -85,8 +85,6 @@ func TestRelay_XClientIsRefused(t *testing.T) {
 		code, _ = c.cmd("MAIL FROM:<sender@test.com>")
 		require.Equal(t, 250, code)
 		code, _ = c.cmd("RCPT TO:<recipient@example.com>")
-		require.Equal(t, 250, code)
-		code, _ = c.data("Subject: Test\r\n\r\nbody\r\n")
 		assert.Equal(t, 550, code, "the real client IP (127.0.0.1) is not allowed")
 		assert.Nil(t, upstream.GetLastConnection())
 	})

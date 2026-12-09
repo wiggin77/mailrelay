@@ -15,7 +15,8 @@ import (
 const (
 	saveWorkersSize = 3
 
-	gwSaveTimeoutKey = "gw_save_timeout"
+	gwSaveTimeoutKey         = "gw_save_timeout"
+	gwValidateRcptTimeoutKey = "gw_val_rcpt_timeout"
 	// go-guerrilla's own save timeout replies with a permanent 554 while the relay carries on, so it
 	// must not fire before sendMail gives up with a 451. Its timer starts when the task is queued,
 	// and with saveWorkersSize tasks queued a task can wait out one full relay attempt on a busy
@@ -27,6 +28,9 @@ const (
 	replyUpstreamRejected = "554 5.0.0 Error: upstream server rejected the message"
 	replyUpstreamFailed   = "451 4.4.0 Error: relay to upstream server failed"
 )
+
+// go-guerrilla appends this to its own "550 5.1.1 User unknown" recipient reply.
+var errRcptSenderNotAllowed = errors.New("(sender IP not allowed to relay)")
 
 // Start starts the server.
 func Start(appConfig *mailRelayConfig, verbose bool) error {
@@ -69,10 +73,17 @@ func newDaemon(appConfig *mailRelayConfig, verbose bool) *guerrilla.Daemon {
 		"smtp_timeout_secs":     appConfig.SMTPTimeoutSecs,
 		gwSaveTimeoutKey:        gatewaySaveTimeout(appConfig.SMTPTimeoutSecs).String(),
 	}
+	if AllowedSendersFilter.restrict {
+		bcfg["validate_process"] = "SenderFilter"
+		// Recipient checks wait in the same queue as saves, so a busy relay must not time them out
+		// (go-guerrilla answers a timed-out check with a permanent 550).
+		bcfg[gwValidateRcptTimeoutKey] = bcfg[gwSaveTimeoutKey]
+	}
 	cfg.BackendConfig = bcfg
 
 	d := &guerrilla.Daemon{Config: cfg}
 	d.AddProcessor("MailRelay", mailRelayProcessor)
+	d.AddProcessor("SenderFilter", senderFilterProcessor)
 	return d
 }
 
@@ -117,6 +128,22 @@ var mailRelayProcessor = func() backends.Decorator {
 					}
 
 					return p.Process(e, task)
+				}
+				return p.Process(e, task)
+			},
+		)
+	}
+}
+
+// senderFilterProcessor rejects blocked senders at RCPT TO, before they can send a message.
+// sendMail checks again before relaying.
+var senderFilterProcessor = func() backends.Decorator {
+	return func(p backends.Processor) backends.Processor {
+		return backends.ProcessWith(
+			func(e *mail.Envelope, task backends.SelectTask) (backends.Result, error) {
+				if task == backends.TaskValidateRcpt && AllowedSendersFilter.Blocked(e.RemoteIP) {
+					Logger.Info("Remote IP of " + e.RemoteIP + " not allowed to send email.")
+					return nil, errRcptSenderNotAllowed
 				}
 				return p.Process(e, task)
 			},

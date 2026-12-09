@@ -215,6 +215,40 @@ func TestRelay_Rejected(t *testing.T) {
 	}
 }
 
+func TestRelay_BlockedSenderRejectedAtRcpt(t *testing.T) {
+	useSendersFilter(t, senderFilterOf(t, "192.0.2.1"))
+	upstream := startUpstream(t)
+	port := startRelay(t, upstream.Port(), nil)
+
+	c := dialRaw(t, port)
+	code, _ := c.cmd("EHLO client.test")
+	require.Equal(t, 250, code)
+	code, _ = c.cmd("MAIL FROM:<sender@test.com>")
+	require.Equal(t, 250, code)
+
+	code, msg := c.cmd("RCPT TO:<recipient@example.com>")
+	assert.Equal(t, 550, code)
+	assert.Contains(t, msg, "sender IP not allowed to relay")
+
+	code, _ = c.cmd("DATA")
+	assert.Equal(t, 503, code, "no recipient was accepted, so no message can be sent")
+	assert.Nil(t, upstream.GetLastConnection())
+}
+
+func TestRelay_SenderCheckedAtRcptOnlyWhenRestricted(t *testing.T) {
+	cfg := &mailRelayConfig{}
+	configDefaults(cfg)
+
+	useSendersFilter(t, allowAllSenders())
+	bcfg := newDaemon(cfg, false).Config.BackendConfig
+	assert.NotContains(t, bcfg, "validate_process")
+
+	useSendersFilter(t, senderFilterOf(t, "192.0.2.1"))
+	bcfg = newDaemon(cfg, false).Config.BackendConfig
+	assert.Equal(t, "SenderFilter", bcfg["validate_process"])
+	assert.Equal(t, bcfg[gwSaveTimeoutKey], bcfg[gwValidateRcptTimeoutKey])
+}
+
 func TestRelay_UpstreamFailureReturnedToClient(t *testing.T) {
 	useSendersFilter(t, allowAllSenders())
 	upstream := NewMockSMTPServer(t)

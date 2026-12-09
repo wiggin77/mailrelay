@@ -71,7 +71,7 @@ The file contains your SMTP password, so make it readable only by the user that 
 sudo chmod 600 /etc/mailrelay.json
 ```
 
-> **Restrict who can send.** With `allowed_senders` left at its default (`"*"`) and `local_listen_ip` at `0.0.0.0`, anyone who can reach the port can send mail through your account. Set `allowed_senders` to a file listing your devices, and listen only on a LAN address if the host is reachable from the internet.
+> **Restrict who can send.** With `allowed_senders` left at its default (`"*"`) and `local_listen_ip` at `0.0.0.0`, anyone who can reach the port can send mail through your account. Set `allowed_senders` to a file listing your devices (see [Restricting who can send](#restricting-who-can-send)), and listen only on a LAN address if the host is reachable from the internet.
 
 ### Settings
 
@@ -95,20 +95,11 @@ Local listener (where your devices send mail):
 |---|---|---|
 | `local_listen_ip` | `0.0.0.0` | Address to listen on. `0.0.0.0` means all interfaces. |
 | `local_listen_port` | `2525` | Port to listen on. |
-| `allowed_senders` | `"*"` | `"*"` lets any IP address send. Otherwise, the path of a file listing the IP addresses and CIDR ranges (e.g. `192.168.1.0/24`) allowed to send, one per line. Blank lines and lines starting with `#` are ignored, and `mailrelay` refuses to start if any other line is not a valid address or range. |
+| `allowed_senders` | `"*"` | `"*"` lets any IP address send. Otherwise, the path of a file listing the IP addresses and CIDR ranges allowed to send. See [Restricting who can send](#restricting-who-can-send). |
 | `allowed_hosts` | `["*"]` | Recipient domains to accept mail for. `"*"` accepts any recipient. |
 | `smtp_max_email_size` | `83886080` (80 MB) | Largest message accepted, in bytes. Keep it at or below your provider's limit. |
 | `timeout_secs` | `300` | How long a sending device may stay idle before `mailrelay` disconnects it (1 to 3600). |
 | `log_level` | `info` | One of `debug`, `info`, `warning` or `error`. |
-
-Example `allowed_senders` file:
-
-```text
-# Office scanner
-192.168.1.20
-# Lab network
-10.0.5.0/24
-```
 
 ### Command-line flags
 
@@ -118,6 +109,49 @@ Example `allowed_senders` file:
 | `-verbose` | Log at debug level, overriding `log_level`. |
 | `-test -sender=<address> -rcpt=<address>` | Send a test email and exit. See [Testing your configuration](#testing-your-configuration). |
 | `-checkIP -ip=<address>` | Report whether `allowed_senders` lets an address send, then exit. Does not start the server. |
+
+## Restricting who can send
+
+By default `mailrelay` relays mail from any IP address that can reach it. To relay mail only from your own devices, give it an allowlist (also called a whitelist) of IP addresses and ranges.
+
+1. Create a text file, for example `/etc/mailrelay-senders.txt`, with one entry per line:
+
+   ```text
+   # Office scanner
+   192.168.1.20
+   # Lab network
+   10.0.5.0/24
+   # IPv6 works too
+   2001:db8::25
+   fd00:1::/64
+   ```
+
+2. Point `allowed_senders` in your config at the file:
+
+   ```json
+   "allowed_senders": "/etc/mailrelay-senders.txt"
+   ```
+
+3. Check that each device is allowed (add `-config=<file>` if your config is not `/etc/mailrelay.json`):
+
+   ```bash
+   mailrelay -checkIP -ip=192.168.1.20
+   ```
+
+   This prints `IP address 192.168.1.20 is allowed to send email`, or `is NOT allowed` if no entry matches.
+
+4. Restart `mailrelay`. The file is read only at startup, so restart after every change.
+
+Each entry is one of:
+
+- a single IPv4 or IPv6 address, such as `192.168.1.20` or `2001:db8::25`.
+- a CIDR range, such as `192.168.1.0/24` (`192.168.1.0` to `192.168.1.255`) or `10.0.0.0/8` (every address starting with `10.`).
+
+Blank lines and lines starting with `#` are ignored. If any other line is not a valid address or range, `mailrelay` refuses to start and reports the line number. Hostnames, dash ranges such as `192.168.1.10-192.168.1.20`, and exclusions are not supported. Cover a dash range with one or more CIDR ranges instead.
+
+A device that is not on the list is refused as soon as it names a recipient, before it can send a message. It sees `550 5.1.1 User unknown in local recipient table (sender IP not allowed to relay)`, and `mailrelay` logs its address. The SMTP library `mailrelay` uses adds the "User unknown" text, but the recipient is not the problem. The device can still open a connection, so if the host can be reached from outside your network, also set `local_listen_ip` to a LAN address or block the port with a firewall.
+
+If you use `-test` (see [Testing your configuration](#testing-your-configuration)), the list must include `127.0.0.1`. If `mailrelay` runs as a dedicated user (see [Running as a systemd service](#running-as-a-systemd-service)), that user must be able to read the file.
 
 ## Testing your configuration
 
@@ -130,13 +164,9 @@ Use the `-test` flag to send a test email through your SMTP provider:
 `-test` starts its own copy of the relay on `local_listen_port` and sends the message to it from `127.0.0.1`, so:
 
 - stop any running `mailrelay` first, or the test fails with "address already in use".
-- if `allowed_senders` is a file, it must include `127.0.0.1`, or the test is rejected with `550 5.7.1`.
+- if `allowed_senders` is a file, it must include `127.0.0.1`, or the test is rejected with `550`.
 
-To check an address against `allowed_senders` without sending anything:
-
-```bash
-./mailrelay -checkIP -ip=192.168.1.20
-```
+To check an address against `allowed_senders` without sending anything, see [Restricting who can send](#restricting-who-can-send).
 
 ## Example (Linux)
 
