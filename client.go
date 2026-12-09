@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"net"
 	"net/smtp"
 	"net/textproto"
@@ -18,6 +19,13 @@ import (
 const relayAttemptFactor = 5
 
 var errSenderNotAllowed = errors.New("not allowed to send email")
+
+// Tests replace these to reach local servers under a non-localhost name, because net/smtp
+// relaxes its TLS checks for localhost.
+var (
+	upstreamDialAddr = func(addr string) string { return addr }
+	upstreamRootCAs  *x509.CertPool
+)
 
 // messageError marks an upstream failure for this message, not for the relay's own setup.
 type messageError struct {
@@ -97,6 +105,7 @@ func sendMail(e *mail.Envelope, config *relayConfig) error {
 		// enabled in trusted network environments.
 		InsecureSkipVerify: config.SkipVerify,
 		ServerName:         config.Server,
+		RootCAs:            upstreamRootCAs,
 	}
 
 	conn, err := dialUpstream(server, config, tlsconfig)
@@ -165,7 +174,7 @@ func dialUpstream(server string, config *relayConfig, tlsconfig *tls.Config) (ne
 	defer cancel()
 
 	dialer := &net.Dialer{Timeout: timeout}
-	rawConn, err := dialer.DialContext(ctx, "tcp", server)
+	rawConn, err := dialer.DialContext(ctx, "tcp", upstreamDialAddr(server))
 	if err != nil {
 		return nil, errors.Wrap(err, "dial error")
 	}
@@ -196,18 +205,15 @@ func handshake(client *smtp.Client, config *relayConfig, tlsConfig *tls.Config) 
 		}
 	}
 
-	var auth smtp.Auth
-
+	if config.Username == "" {
+		return nil
+	}
+	auth := smtp.PlainAuth("", config.Username, config.Password, config.Server)
 	if config.LoginAuthType {
 		auth = LoginAuth(config.Username, config.Password)
-	} else if config.Username != "" {
-		auth = smtp.PlainAuth("", config.Username, config.Password, config.Server)
 	}
-
-	if auth != nil {
-		if err := client.Auth(auth); err != nil {
-			return errors.Wrap(err, "auth error")
-		}
+	if err := client.Auth(auth); err != nil {
+		return errors.Wrap(err, "auth error")
 	}
 	return nil
 }

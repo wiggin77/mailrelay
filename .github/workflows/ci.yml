@@ -44,6 +44,20 @@ jobs:
     - name: Run tests with race detector
       run: go test -race -v ./...
 
+  interop:
+    name: Interop
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+
+    - name: Run tests against Mailpit
+      run: make test-interop
+
   build:
     name: Build
     runs-on: ubuntu-latest

@@ -35,6 +35,11 @@ test:
 test-race:
 	go test -race ./...
 
+# Run tests against a real SMTP server (Mailpit in Docker)
+.PHONY: test-interop
+test-interop:
+	./scripts/interop.sh
+
 # Build for all supported architectures
 .PHONY: buildall
 buildall: clean
@@ -106,6 +111,7 @@ help:
 	@echo "  dist       - Build release binaries and SHA256SUMS into dist/"
 	@echo "  test       - Run tests"
 	@echo "  test-race  - Run tests with race condition detection"
+	@echo "  test-interop - Run tests against a real SMTP server (Mailpit, needs Docker)"
 	@echo "  check-style - Install golangci-lint and run code style checks"
 	@echo "  clean      - Remove build artifacts"
 	@echo "  run        - Build and run the application"
