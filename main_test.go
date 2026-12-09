@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	log "github.com/phires/go-guerrilla/log"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -138,6 +141,61 @@ func TestSetupLogger(t *testing.T) {
 	t.Run("unknown level", func(t *testing.T) {
 		assert.Error(t, setupLogger(false, "loud"))
 	})
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLog redirects the cached stdout logger for level, which go-guerrilla shares, into a buffer.
+// It formats as logrus does on a terminal, which prints messages unquoted.
+func captureLog(t *testing.T, level string) *lockedBuffer {
+	t.Helper()
+	l, err := log.GetLogger("stdout", level)
+	require.NoError(t, err)
+	hl, ok := l.(*log.HookedLogger)
+	require.True(t, ok)
+	out := &lockedBuffer{}
+	prevOut, prevFormatter := hl.Out, hl.Formatter
+	hl.Out, hl.Formatter = out, &logrus.TextFormatter{ForceColors: true}
+	t.Cleanup(func() { hl.Out, hl.Formatter = prevOut, prevFormatter })
+	return out
+}
+
+func TestSetupLogger_StripsCarriageReturns(t *testing.T) {
+	tests := []struct {
+		level     string
+		canonical string
+	}{
+		{"debug", "debug"},
+		{"warn", "warning"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.level, func(t *testing.T) {
+			require.NoError(t, setupLogger(false, tt.level))
+			for _, name := range []string{tt.level, tt.canonical} {
+				out := captureLog(t, name)
+				l, err := log.GetLogger("stdout", name)
+				require.NoError(t, err)
+				l.Warn("Writing response to client: \n250 2.1.0 OK\r\n")
+				assert.Contains(t, out.String(), "250 2.1.0 OK", "logger %q", name)
+				assert.NotContains(t, out.String(), "\r", "logger %q", name)
+			}
+		})
+	}
 }
 
 func writeTempFile(t *testing.T, content string) string {

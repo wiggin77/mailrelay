@@ -9,9 +9,12 @@ import (
 	"net/smtp"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
 	"syscall"
 
 	log "github.com/phires/go-guerrilla/log"
+	"github.com/sirupsen/logrus"
 )
 
 const (
@@ -143,6 +146,37 @@ func setupLogger(verbose bool, logLevel string) error {
 	if err != nil {
 		return fmt.Errorf("creating logger: %w", err)
 	}
+	// go-guerrilla's servers fetch their logger by the level's canonical name ("warning" for "warn").
+	canonical, err := log.GetLogger("stdout", Logger.GetLevel())
+	if err != nil {
+		return fmt.Errorf("creating logger: %w", err)
+	}
+	stripCarriageReturns(Logger)
+	stripCarriageReturns(canonical)
+	return nil
+}
+
+var crStripped sync.Map
+
+// stripCarriageReturns removes CRs from log messages. go-guerrilla logs SMTP replies with their CRLF
+// endings, and on a terminal the CR moves the cursor back so logrus's padding overwrites the reply.
+func stripCarriageReturns(l log.Logger) {
+	hl, ok := l.(*log.HookedLogger)
+	if !ok {
+		return
+	}
+	if _, done := crStripped.LoadOrStore(hl, true); !done {
+		// HookedLogger.AddHook adds to logrus's standard logger, not to this one.
+		hl.Logger.AddHook(crStripper{})
+	}
+}
+
+type crStripper struct{}
+
+func (crStripper) Levels() []logrus.Level { return logrus.AllLevels }
+
+func (crStripper) Fire(e *logrus.Entry) error {
+	e.Message = strings.ReplaceAll(e.Message, "\r", "")
 	return nil
 }
 

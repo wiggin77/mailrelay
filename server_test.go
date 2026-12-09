@@ -140,6 +140,19 @@ func TestRelay_EndToEnd(t *testing.T) {
 	assert.Contains(t, conn.Commands, "EHLO relay.test.com")
 }
 
+func TestRelay_DebugLogHasNoCarriageReturns(t *testing.T) {
+	useSendersFilter(t, allowAllSenders())
+	upstream := startUpstream(t)
+	out := captureLog(t, "debug")
+	require.NoError(t, setupLogger(false, "debug"))
+	port := startRelay(t, upstream.Port(), func(c *mailRelayConfig) { c.LogLevel = "debug" })
+
+	require.NoError(t, sendTest("sender@test.com", "recipient@example.com", port))
+
+	assert.Contains(t, out.String(), "250 2.1.0 OK")
+	assert.NotContains(t, out.String(), "\r")
+}
+
 func TestSendTest_ReportsRejection(t *testing.T) {
 	useSendersFilter(t, blockAllFilter(t))
 	upstream := startUpstream(t)
