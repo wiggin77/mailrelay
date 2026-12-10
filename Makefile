@@ -16,6 +16,8 @@ DIST_DIR=dist
 SHA256SUM := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || echo shasum -a 256)
 RELEASE_PLATFORMS=linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 openbsd/amd64
 
+GOVULNCHECK_VERSION=v1.11.0
+
 # Default target
 .PHONY: all
 all: build
@@ -102,6 +104,11 @@ check-style:
 	@echo "Running golangci-lint..."
 	golangci-lint run
 
+# Check dependencies and the standard library for known vulnerabilities
+.PHONY: vulncheck
+vulncheck:
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
 # Show help
 .PHONY: help
 help:
@@ -113,6 +120,7 @@ help:
 	@echo "  test-race  - Run tests with race condition detection"
 	@echo "  test-interop - Run tests against a real SMTP server (Mailpit, needs Docker)"
 	@echo "  check-style - Install golangci-lint and run code style checks"
+	@echo "  vulncheck  - Check for known vulnerabilities with govulncheck"
 	@echo "  clean      - Remove build artifacts"
 	@echo "  run        - Build and run the application"
 	@echo "  test-config - Test configuration with sample email"
