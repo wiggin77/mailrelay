@@ -24,7 +24,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 sudo install -m 755 mailrelay-linux-amd64 /usr/local/bin/mailrelay
 ```
 
-To build from source instead (requires Go 1.27.4 or newer):
+To build from source instead (requires Go 1.27.5 or newer):
 
 ```bash
 go install github.com/wiggin77/mailrelay@latest

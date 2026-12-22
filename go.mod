@@ -1,6 +1,6 @@
 module github.com/wiggin77/mailrelay
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/phires/go-guerrilla v1.6.8-0.20261024100235-f4c907742f32
